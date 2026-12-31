@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>جاده بی‌پایان</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101820;font-family:Tahoma,Arial,sans-serif;color:#fff;touch-action:none}
+#game{display:block;width:100vw;height:100vh}
+.hud{position:fixed;inset:12px 12px auto 12px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;gap:8px}
+.pill{background:#07111dcc;border:1px solid #ffffff45;border-radius:14px;padding:9px 13px;font-weight:bold;text-shadow:0 2px 3px #000;font-size:14px}
+button{border:1px solid #ffffff66;background:linear-gradient(#263d50ee,#071522ee);color:white;border-radius:16px;font-weight:bold;font-size:17px;padding:14px 18px;box-shadow:0 5px 18px #0008;touch-action:none}
+button:active,.active{background:linear-gradient(#168d82,#07534f)}
+.controls{position:fixed;bottom:16px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:end;gap:12px}
+.steer{display:flex;gap:10px;align-items:center}
+.pedals{display:flex;flex-direction:column;gap:10px}
+#gas{min-width:118px;min-height:68px;background:linear-gradient(#159b68,#07563f)}
+#brake{min-width:118px;min-height:60px;background:linear-gradient(#b4473f,#65211e)}
+.steer button{width:68px;height:68px;font-size:25px;padding:0}
+#steerWheel{width:144px;height:68px;font-size:15px}
+#settings{pointer-events:auto}
+.panel{position:fixed;display:none;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,90vw);padding:20px;background:#081522f2;border:1px solid #ffffff55;border-radius:20px;box-shadow:0 20px 60px #000b;text-align:center}
+.panel h2{margin:0 0 16px}.panel button{width:100%;margin-top:10px}.gameover{position:fixed;display:none;inset:0;background:#050b12d9;align-items:center;justify-content:center;text-align:center;z-index:5}.gameover .box{background:#101d2bea;border:1px solid #ffffff55;border-radius:22px;padding:26px;width:min(340px,90vw)}.gameover h1{color:#ff7770;margin:0 0 10px}.gameover button{width:100%;margin-top:12px}
+.hint{position:fixed;bottom:112px;left:50%;transform:translateX(-50%);font-size:12px;color:#fff9;text-shadow:0 2px 4px #000;white-space:nowrap;pointer-events:none}
+@media(min-width:800px){.controls{max-width:900px;margin:auto}.pill{font-size:17px;padding:12px 18px}.hint{bottom:105px}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div class="hud">
+ <div class="pill" id="speed">سرعت: ۰ km/h</div>
+ <div class="pill" id="distance">مسافت: ۰٫۰۰ km</div>
+ <button id="settings">⚙ تنظیمات</button>
+</div>
+<div class="hint">با گاز حرکت کن و در پیچ‌ها فرمان بده</div>
+<div class="controls">
+ <div class="steer">
+  <button id="left" aria-label="چپ">◀</button>
+  <button id="steerWheel">⟳ فرمان</button>
+  <button id="right" aria-label="راست">▶</button>
+ </div>
+ <div class="pedals">
+  <button id="gas">گاز ▲</button>
+  <button id="brake">ترمز ■</button>
+ </div>
+</div>
+<div class="panel" id="panel">
+ <h2>تنظیمات رانندگی</h2>
+ <p>نوع کنترل فرمان را انتخاب کن:</p>
+ <button id="mode">حالت: فرمان چرخشی</button>
+ <button id="music">♫ موسیقی غمگین: خاموش</button>
+ <button id="close">بستن</button>
+</div>
+<div class="gameover" id="gameover"><div class="box"><h1>تصادف کردی!</h1><p>به ماشین دیگری برخورد کردی و بازی تمام شد.</p><button id="restart">شروع دوباره ↻</button></div></div>
+<script>
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+let w=0,h=0,dpr=1,speed=0,dist=0,playerX=0,steer=0,gas=false,brake=false,left=false,right=false;
+let wheelMode=true,roadPhase=0,last=performance.now(),curve=0;
+let traffic=[],spawnTimer=1.8,gameEnded=false,musicOn=false,audioCtx=null,musicTimer=null,musicStep=0;
+const $=id=>document.getElementById(id);
+function resize(){dpr=Math.min(devicePixelRatio||1,2);w=innerWidth;h=innerHeight;canvas.width=w*dpr;canvas.height=h*dpr;canvas.style.width=w+'px';canvas.style.height=h+'px';ctx.setTransform(dpr,0,0,dpr,0,0)}
+addEventListener('resize',resize);resize();
+function polygon(points,color){ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(let i=1;i<points.length;i++)ctx.lineTo(points[i][0],points[i][1]);ctx.closePath();ctx.fill()}
+function tree(x,y,s){ctx.fillStyle='#35271d';ctx.fillRect(x-s*.09,y-s*.55,s*.18,s*.6);polygon([[x,y-s*1.65],[x-s*.55,y-s*.45],[x+s*.55,y-s*.45]],'#164b32');polygon([[x,y-s*1.35],[x-s*.43,y-s*.35],[x+s*.43,y-s*.35]],'#1e6840')}
+function drawCar(x,y,scale){
+ ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+ // shadow, tires, body, windows and highlights
+ ctx.fillStyle='#0009';ctx.beginPath();ctx.ellipse(0,10,48,17,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#101317';ctx.fillRect(-42,-20,13,46);ctx.fillRect(29,-20,13,46);
+ polygon([[-43,20],[-38,-20],[-27,-38],[27,-38],[38,-20],[43,20],[30,31],[-30,31]],'#a91f19');
+ polygon([[-28,-12],[-20,-31],[20,-31],[28,-12],[25,5],[-25,5]],'#122d3d');
+ ctx.fillStyle='#78c6df';ctx.globalAlpha=.5;ctx.fillRect(-19,-27,38,4);ctx.globalAlpha=1;
+ ctx.fillStyle='#f8e9b1';ctx.fillRect(-33,15,12,5);ctx.fillRect(21,15,12,5);
+ ctx.fillStyle='#e6e6e6';ctx.fillRect(-8,26,16,3);
+ ctx.restore()
+}
+function roadPoint(t){
+ const horizon=h*.37, center=w/2, bend=Math.sin(dist*.55)*w*.12;
+ return {x:center+bend*t+playerX*w*.025*t, y:horizon+Math.pow(t,1.7)*(h-horizon), half:(w*.09+(w*.82-w*.09)*t)/2};
+}
+function spawnTraffic(){
+ const lanes=[-.58,0,.58];
+ traffic.push({t:.04,lane:lanes[Math.floor(Math.random()*lanes.length)],color:['#2469a8','#e4e5e8','#d6a52e','#36845a','#633d83'][Math.floor(Math.random()*5)]});
+}
+function drawTrafficCar(x,y,scale,color){
+ ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+ ctx.fillStyle='#0008';ctx.beginPath();ctx.ellipse(0,8,31,12,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#15191d';ctx.fillRect(-29,-8,8,27);ctx.fillRect(21,-8,8,27);
+ polygon([[-29,17],[-25,-13],[-18,-27],[18,-27],[25,-13],[29,17],[20,22],[-20,22]],color);
+ polygon([[-18,-8],[-13,-21],[13,-21],[18,-8],[16,2],[-16,2]],'#142b39');
+ ctx.fillStyle='#ffdc9b';ctx.fillRect(-22,11,7,4);ctx.fillRect(15,11,7,4);
+ ctx.restore();
+}
+function render(){
+ const horizon=h*.37, bottom=h, center=w/2;
+ const sky=ctx.createLinearGradient(0,0,0,horizon);sky.addColorStop(0,'#4b8bb5');sky.addColorStop(1,'#d7b98c');ctx.fillStyle=sky;ctx.fillRect(0,0,w,horizon);
+ // distant layered mountain range
+ for(let i=0;i<8;i++){let x=i*w/7-w*.1;let peak=horizon-(25+(i*37)%75);polygon([[x-100,horizon],[x+80,peak],[x+230,horizon]],i%2?'#617477':'#50666c')}
+ let ground=ctx.createLinearGradient(0,horizon,0,h);ground.addColorStop(0,'#557747');ground.addColorStop(1,'#1c432b');ctx.fillStyle=ground;ctx.fillRect(0,horizon,w,h-horizon);
+ // road perspective with bend
+ let bend=Math.sin(dist*.55)*w*.12;
+ let topW=w*.09, botW=w*.82;
+ let topX=center+bend*.25, botX=center+bend+playerX*w*.08;
+ polygon([[topX-topW/2,horizon],[topX+topW/2,horizon],[botX+botW/2,bottom],[botX-botW/2,bottom]],'#292e34');
+ // shoulders
+ polygon([[topX-topW/2-5,horizon],[topX-topW/2,horizon],[botX-botW/2,bottom],[botX-botW/2-30,bottom]],'#a89c7e');
+ polygon([[topX+topW/2,horizon],[topX+topW/2+5,horizon],[botX+botW/2+30,bottom],[botX+botW/2,bottom]],'#a89c7e');
+ // road edge lines and dashed center markers
+ ctx.strokeStyle='#eee5c7';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(topX-topW/2+2,horizon);ctx.lineTo(botX-botW/2+3,bottom);ctx.moveTo(topX+topW/2-2,horizon);ctx.lineTo(botX+botW/2-3,bottom);ctx.stroke();
+ for(let i=0;i<14;i++){let t=((i/14+roadPhase)%1);let y=horizon+Math.pow(t,1.7)*(h-horizon);let width=2+t*8;let x=center+bend*t+playerX*w*.025*t;let len=5+t*27;ctx.fillStyle='#f6f0dc';ctx.fillRect(x-width/2,y,width,len)}
+ // trees with perspective movement
+ for(let side of [-1,1])for(let i=0;i<13;i++){let t=((i/13+roadPhase*.65+(side===1?.08:0))%1);let y=horizon+Math.pow(t,1.65)*(h-horizon);let roadHalf=(topW+(botW-topW)*t)/2;let x=center+bend*t+side*(roadHalf+25+t*w*.22);let size=8+t*46;tree(x,y,size)}
+ // guardrails
+ for(let side of [-1,1]){ctx.strokeStyle='#b8c3c5';ctx.lineWidth=1+tScale();ctx.beginPath();ctx.moveTo(topX+side*(topW/2+7),horizon+8);ctx.lineTo(botX+side*(botW/2+22),h);ctx.stroke()}
+ // traffic cars approaching along the road
+ traffic.forEach(v=>{
+   const p=roadPoint(v.t), x=p.x+v.lane*p.half*0.72, scale=0.18+v.t*0.95;
+   drawTrafficCar(x,p.y,scale,v.color);
+ });
+ // player car
+ drawCar(center+playerX*w*.18,h*.82,Math.max(.75,Math.min(1.3,w/900)));
+ // subtle vignette
+ let vg=ctx.createRadialGradient(center,h*.55,h*.2,center,h*.55,Math.max(w,h)*.75);vg.addColorStop(.55,'#0000');vg.addColorStop(1,'#07101b88');ctx.fillStyle=vg;ctx.fillRect(0,0,w,h)
+}
+function tScale(){return Math.max(1,w/900)}
+function endGame(){
+ if(gameEnded)return;gameEnded=true;gas=false;brake=false;left=false;right=false;
+ $('gameover').style.display='flex';
+}
+function loop(now){let dt=Math.min((now-last)/1000,.04);last=now;
+ if(!gameEnded){
+  if(gas)speed=Math.min(155,speed+58*dt);else speed=Math.max(0,speed-10*dt);
+  if(brake)speed=Math.max(0,speed-105*dt);
+  let steerInput=(right?1:0)-(left?1:0);steer+=(steerInput-steer)*Math.min(1,dt*7);
+  playerX=Math.max(-1.7,Math.min(1.7,playerX+steer*dt*(.8+speed/100)));
+  roadPhase=(roadPhase+dt*(.08+speed/650))%1;dist+=speed*dt/3600;
+  spawnTimer-=dt;
+  if(spawnTimer<=0){spawnTraffic();spawnTimer=2.0+Math.random()*1.8}
+  traffic.forEach(v=>v.t+=dt*(.07+speed/460));
+  traffic=traffic.filter(v=>v.t<1.15);
+  // Collision check when an oncoming car reaches the player's position.
+  for(const v of traffic){
+   if(v.t>.83 && v.t<.99 && Math.abs(v.lane*0.72-playerX*.45)<.30){endGame();break}
+  }
+ }
+ $('speed').textContent='سرعت: '+Math.round(speed)+' km/h';
+ $('distance').textContent='مسافت: '+dist.toFixed(2)+' km';
+ render();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+function hold(id,on,off){let el=$(id);el.addEventListener('pointerdown',e=>{e.preventDefault();on();el.classList.add('active')});['pointerup','pointercancel','pointerleave'].forEach(ev=>el.addEventListener(ev,()=>{off();el.classList.remove('active')}))}
+hold('gas',()=>gas=true,()=>gas=false);hold('brake',()=>brake=true,()=>brake=false);
+hold('left',()=>left=true,()=>left=false);hold('right',()=>right=true,()=>right=false);
+hold('steerWheel',()=>left=true,()=>left=false);
+$('settings').onclick=()=>$('panel').style.display='block';
+$('close').onclick=()=>$('panel').style.display='none';
+$('mode').onclick=()=>{wheelMode=!wheelMode;$('mode').textContent='حالت: '+(wheelMode?'فرمان چرخشی':'فلش چپ و راست');$('steerWheel').style.display=wheelMode?'block':'none';$('left').style.display=wheelMode?'none':'block';$('right').style.display=wheelMode?'none':'block';left=right=false};
+$('steerWheel').style.display='block';$('left').style.display='none';$('right').style.display='none';
+function startMelancholyMusic(){
+ if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+ audioCtx.resume();
+ if(musicTimer)return;
+ const notes=[220,196,174.61,196,146.83,164.81,174.61,130.81];
+ const playNote=()=>{
+  if(!musicOn||!audioCtx)return;
+  const now=audioCtx.currentTime, freq=notes[musicStep%notes.length];musicStep++;
+  const osc=audioCtx.createOscillator(),gain=audioCtx.createGain(),filter=audioCtx.createBiquadFilter();
+  osc.type='sine';osc.frequency.setValueAtTime(freq,now);
+  filter.type='lowpass';filter.frequency.value=750;
+  gain.gain.setValueAtTime(0.0001,now);gain.gain.exponentialRampToValueAtTime(0.055,now+.18);gain.gain.exponentialRampToValueAtTime(0.0001,now+1.55);
+  osc.connect(filter);filter.connect(gain);gain.connect(audioCtx.destination);osc.start(now);osc.stop(now+1.6);
+  // Soft sustained harmony, generated locally (original melody).
+  const pad=audioCtx.createOscillator(),pg=audioCtx.createGain();pad.type='triangle';pad.frequency.value=freq/2;
+  pg.gain.setValueAtTime(.0001,now);pg.gain.exponentialRampToValueAtTime(.018,now+.25);pg.gain.exponentialRampToValueAtTime(.0001,now+1.8);
+  pad.connect(pg);pg.connect(audioCtx.destination);pad.start(now);pad.stop(now+1.85);
+ };
+ playNote();musicTimer=setInterval(playNote,900);
+}
+function stopMelancholyMusic(){if(musicTimer){clearInterval(musicTimer);musicTimer=null}if(audioCtx)audioCtx.suspend()}
+$('music').onclick=()=>{
+ musicOn=!musicOn;
+ $('music').textContent='♫ موسیقی غمگین: '+(musicOn?'روشن':'خاموش');
+ if(musicOn)startMelancholyMusic();else stopMelancholyMusic();
+};
+$('restart').onclick=()=>{
+ gameEnded=false;speed=0;dist=0;playerX=0;traffic=[];spawnTimer=1.5;roadPhase=0;
+ $('gameover').style.display='none';
+};
+addEventListener('keydown',e=>{if(['ArrowUp','w','W'].includes(e.key))gas=true;if(['ArrowDown','s','S'].includes(e.key))brake=true;if(['ArrowLeft','a','A'].includes(e.key))left=true;if(['ArrowRight','d','D'].includes(e.key))right=true});
+addEventListener('keyup',e=>{if(['ArrowUp','w','W'].includes(e.key))gas=false;if(['ArrowDown','s','S'].includes(e.key))brake=false;if(['ArrowLeft','a','A'].includes(e.key))left=false;if(['ArrowRight','d','D'].includes(e.key))right=false});
+</script>
+</body></html>
